@@ -206,17 +206,17 @@ describe('CREW backend-realtime — Socket.IO Auth, Room Isolation, Chat & WebRT
     expect(endedEvent.reason).toBe('Fin de la sesión de estudio');
   });
 
-  it('WebRTC ICE safety: normalizes bare ExpressTURN hostnames and drops invalid ICE URLs', () => {
+  it('WebRTC ICE safety: normalizes bare ExpressTURN hostnames with UDP+TCP and drops invalid ICE URLs', () => {
     const bareTurn = buildIceServers({
       stunUrl: 'free.expressturn.com:3478',
-      turnUrl: 'relay1.expressturn.com:3478, relay1.expressturn.com:3478?transport=tcp',
+      turnUrl: 'relay1.expressturn.com:3478',
       turnUsername: 'demoUser',
       turnCredential: 'demoPass',
     });
     expect(bareTurn).toHaveLength(2);
     expect(bareTurn[0].urls).toContain('stun:free.expressturn.com:3478');
     expect(bareTurn[1].urls).toEqual([
-      'turn:relay1.expressturn.com:3478',
+      'turn:relay1.expressturn.com:3478?transport=udp',
       'turn:relay1.expressturn.com:3478?transport=tcp',
     ]);
 

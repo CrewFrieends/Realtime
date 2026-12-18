@@ -129,7 +129,23 @@ export function buildIceServers(config?: {
     { urls: stunUrls },
   ];
 
-  const turnUrls = normalizeIceUrls(turnInput, 'turn').filter((u) => /^turns?:/i.test(u));
+  const rawTurnUrls = normalizeIceUrls(turnInput, 'turn').filter((u) => /^turns?:/i.test(u));
+  const turnUrls: string[] = [];
+  for (const url of rawTurnUrls) {
+    if (/^turn:/i.test(url) && !/\?transport=/i.test(url)) {
+      const udpUrl = `${url}?transport=udp`;
+      const tcpUrl = `${url}?transport=tcp`;
+      if (!turnUrls.includes(udpUrl)) turnUrls.push(udpUrl);
+      if (!turnUrls.includes(tcpUrl)) turnUrls.push(tcpUrl);
+    } else {
+      if (!turnUrls.includes(url)) turnUrls.push(url);
+      if (/^turn:.*\?transport=udp$/i.test(url)) {
+        const tcpSibling = url.replace(/\?transport=udp$/i, '?transport=tcp');
+        if (!turnUrls.includes(tcpSibling)) turnUrls.push(tcpSibling);
+      }
+    }
+  }
+
   if (turnUrls.length > 0 && turnUsername && turnCredential) {
     iceServers.push({
       urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
@@ -160,6 +176,12 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
 
   app.get('/health', (_req, res) => {
     const iceServers = buildIceServers();
+    const turnEntry = iceServers[1];
+    const turnUrls = turnEntry
+      ? Array.isArray(turnEntry.urls)
+        ? turnEntry.urls
+        : [turnEntry.urls]
+      : [];
     res.status(200).json({
       status: 'ok',
       service: 'crew-backend-realtime',
@@ -167,7 +189,8 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
       activeRooms: activeRooms.size,
       stunServer: env.STUN_SERVER_URL,
       iceServerCount: iceServers.length,
-      turnConfigured: iceServers.length > 1,
+      turnConfigured: turnUrls.length > 0,
+      turnEndpoints: turnUrls,
       timestamp: new Date().toISOString(),
     });
   });
@@ -283,18 +306,19 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
         socket.data.currentRoomId = roomId;
         await socket.join(`room:${roomId}`);
 
-        // Notify existing peers in the same room so they initiate WebRTC / update grid
-        socket.to(`room:${roomId}`).emit('room:user-joined', {
-          roomId,
-          participant: selfState,
-        });
-
-        // Return current participants (including their live mic/cam states) + ICE config to the joiner
+        // 1. Return current participants + full ICE/TURN config to the joiner FIRST
+        //    so their browser already has TURN credentials before peers send WebRTC offers!
         ack?.({
           ok: true,
           roomId,
           participants: existingParticipants,
           iceServers: buildIceServers(),
+        });
+
+        // 2. Notify existing peers in the same room so they initiate WebRTC / update grid
+        socket.to(`room:${roomId}`).emit('room:user-joined', {
+          roomId,
+          participant: selfState,
         });
       } catch {
         ack?.({ ok: false, error: 'No fue posible unirse a la sala en tiempo real.' });
