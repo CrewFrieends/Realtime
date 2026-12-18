@@ -69,6 +69,10 @@ const roomScheduleBroadcastSchema = z.object({
   extendedMinutes: z.number().int().min(1).max(180).optional(),
 });
 
+const roomSyncSchema = z.object({
+  roomId: z.string().trim().min(4).max(64).regex(/^[a-zA-Z0-9_-]+$/),
+});
+
 const VERCEL_PREVIEW_REGEX = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i;
 const LOCAL_DEV_ORIGIN_REGEX = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
@@ -220,6 +224,13 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
       },
       credentials: true,
     },
+    // Resilient keepalive for Render proxies & background browser tab throttling
+    pingInterval: 15_000,
+    pingTimeout: 60_000,
+    connectionStateRecovery: {
+      maxDisconnectionDuration: 2 * 60 * 1000,
+      skipMiddlewares: false,
+    },
     maxHttpBufferSize: 1e5, // 100 KB limit per WS packet to prevent memory abuse
   });
 
@@ -320,6 +331,18 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
           roomId,
           participant: selfState,
         });
+
+        // 3. Push fresh room metadata (participants list / subchannels) to everyone in room
+        if (persistence.getRoomSnapshot) {
+          void persistence
+            .getRoomSnapshot(roomId)
+            .then((room) => {
+              if (room) {
+                io.to(`room:${roomId}`).emit('room:updated', { roomId, room });
+              }
+            })
+            .catch(() => {});
+        }
       } catch {
         ack?.({ ok: false, error: 'No fue posible unirse a la sala en tiempo real.' });
       }
@@ -525,6 +548,35 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
         updatedAt: new Date().toISOString(),
       });
       ack?.({ ok: true });
+    });
+
+    // Live sync for room edits (name, whitelist, subchannels create/delete/restore)
+    socket.on('room:sync', async (rawPayload, ack?: (res: unknown) => void) => {
+      try {
+        const parsed = roomSyncSchema.safeParse(rawPayload);
+        if (!parsed.success) {
+          ack?.({ ok: false, error: 'Identificador de sala inválido.' });
+          return;
+        }
+        const { roomId } = parsed.data;
+        if (socket.data.currentRoomId !== roomId) {
+          ack?.({ ok: false, error: 'Debes estar conectado en la sala para sincronizar cambios.' });
+          return;
+        }
+        const room = persistence.getRoomSnapshot
+          ? await persistence.getRoomSnapshot(roomId)
+          : null;
+        if (room) {
+          io.to(`room:${roomId}`).emit('room:updated', {
+            roomId,
+            room,
+            updatedByUsername: socket.data.user.username,
+          });
+        }
+        ack?.({ ok: true, room });
+      } catch {
+        ack?.({ ok: false, error: 'No fue posible sincronizar los cambios de la sala.' });
+      }
     });
 
     socket.on('disconnect', () => {

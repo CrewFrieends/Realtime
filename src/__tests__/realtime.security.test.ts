@@ -56,6 +56,16 @@ class FakeRealtimePersistence implements RealtimePersistence {
     return roomId === 'crew-room-1' && uid === 'uid-ana';
   }
 
+  async getRoomSnapshot(roomId: string): Promise<Record<string, unknown> | null> {
+    if (!this.memberships.has(roomId)) return null;
+    return {
+      id: roomId,
+      name: 'Sala Sincronizada en Vivo',
+      participants: Array.from(this.memberships.get(roomId) || []),
+      subchannels: [{ id: 'general', name: 'general', deletedAt: null }],
+    };
+  }
+
   async saveRoomMessage(
     roomId: string,
     user: RealtimeUser,
@@ -189,6 +199,17 @@ describe('CREW backend-realtime — Socket.IO Auth, Room Isolation, Chat & WebRT
     const sigPayload = await signalPromise;
     expect(sigPayload.fromUid).toBe('uid-ana');
     expect(sigPayload.signal.type).toBe('offer');
+
+    // Live room:sync broadcasts authoritative room metadata (name/subchannels/members) to all peers
+    const roomUpdatedPromise = new Promise<any>((resolve) =>
+      carlos.once('room:updated', resolve)
+    );
+    const syncAck = await new Promise<any>((resolve) =>
+      ana.emit('room:sync', { roomId: 'crew-room-1' }, resolve)
+    );
+    expect(syncAck.ok).toBe(true);
+    const updatedPayload = await roomUpdatedPromise;
+    expect(updatedPayload.room.name).toBe('Sala Sincronizada en Vivo');
 
     // Non-host Carlos cannot end the meeting; host Ana ends meeting -> Carlos receives room:ended in real time!
     const guestEnd = await new Promise<any>((resolve) =>

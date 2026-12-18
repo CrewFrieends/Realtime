@@ -33,6 +33,7 @@ export interface RealtimePersistence {
   verifyTokenAndLoadUser(idToken: string): Promise<RealtimeUser>;
   verifyRoomAccess(roomId: string, user: RealtimeUser): Promise<RoomAccessCheck>;
   isRoomHost(roomId: string, uid: string): Promise<boolean>;
+  getRoomSnapshot?(roomId: string): Promise<Record<string, unknown> | null>;
   saveRoomMessage(
     roomId: string,
     user: RealtimeUser,
@@ -180,6 +181,13 @@ export class FirebaseRealtimePersistence implements RealtimePersistence {
     const snap = await getFirestore().collection('rooms').doc(roomId).get();
     if (!snap.exists) return false;
     return (snap.data() as { hostUid?: string })?.hostUid === uid;
+  }
+
+  async getRoomSnapshot(roomId: string): Promise<Record<string, unknown> | null> {
+    if (!initFirebaseAdmin()) return null;
+    const snap = await getFirestore().collection('rooms').doc(roomId).get();
+    if (!snap.exists) return null;
+    return { ...(snap.data() as Record<string, unknown>), id: snap.id };
   }
 
   async saveRoomMessage(
