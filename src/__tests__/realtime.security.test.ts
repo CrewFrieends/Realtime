@@ -5,7 +5,7 @@ import type {
   RealtimePersistence,
   RealtimeUser,
 } from '../config/firebase';
-import { createRealtimeServer } from '../server';
+import { buildIceServers, createRealtimeServer } from '../server';
 
 class FakeRealtimePersistence implements RealtimePersistence {
   public savedMessages: PersistedMessage[] = [];
@@ -204,5 +204,31 @@ describe('CREW backend-realtime — Socket.IO Auth, Room Isolation, Chat & WebRT
     const endedEvent = await endedPromise;
     expect(endedEvent.roomId).toBe('crew-room-1');
     expect(endedEvent.reason).toBe('Fin de la sesión de estudio');
+  });
+
+  it('WebRTC ICE safety: normalizes bare ExpressTURN hostnames and drops invalid ICE URLs', () => {
+    const bareTurn = buildIceServers({
+      stunUrl: 'free.expressturn.com:3478',
+      turnUrl: 'relay1.expressturn.com:3478, relay1.expressturn.com:3478?transport=tcp',
+      turnUsername: 'demoUser',
+      turnCredential: 'demoPass',
+    });
+    expect(bareTurn).toHaveLength(2);
+    expect(bareTurn[0].urls).toContain('stun:free.expressturn.com:3478');
+    expect(bareTurn[1].urls).toEqual([
+      'turn:relay1.expressturn.com:3478',
+      'turn:relay1.expressturn.com:3478?transport=tcp',
+    ]);
+
+    const malformed = buildIceServers({
+      stunUrl: 'https://not-a-stun-url.example.com',
+      turnUrl: '48b770ec7ac07bfd554db7f1c3591370',
+      turnUsername: 'demoUser',
+      turnCredential: 'demoPass',
+    });
+    // Malformed TURN is dropped safely; reliable STUN fallbacks remain intact
+    expect(malformed).toHaveLength(1);
+    expect(malformed[0].urls).toContain('stun:free.expressturn.com:3478');
+    expect(malformed[0].urls).toContain('stun:stun.l.google.com:19302');
   });
 });

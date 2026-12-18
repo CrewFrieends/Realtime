@@ -80,21 +80,61 @@ function isAllowedOrigin(origin: string | undefined): boolean {
   return false;
 }
 
-function buildIceServers() {
+const VALID_ICE_URL_REGEX =
+  /^(stuns?|turns?):[a-z0-9.-]+(?::\d{1,5})?(?:\?transport=(?:udp|tcp))?$/i;
+const BARE_HOST_PORT_REGEX =
+  /^[a-z0-9.-]+\.[a-z]{2,}(?::\d{1,5})?(?:\?transport=(?:udp|tcp))?$/i;
+
+export function normalizeIceUrls(raw: string | undefined, defaultScheme: 'stun' | 'turn'): string[] {
+  if (!raw) return [];
+  const tokens = raw
+    .split(/[\s,;]+/)
+    .map((item) => item.trim().replace(/^['"]+|['"]+$/g, ''))
+    .filter(Boolean);
+
+  const valid: string[] = [];
+  for (const token of tokens) {
+    let candidate = token;
+    if (BARE_HOST_PORT_REGEX.test(candidate)) {
+      candidate = `${defaultScheme}:${candidate}`;
+    }
+    if (VALID_ICE_URL_REGEX.test(candidate) && !valid.includes(candidate)) {
+      valid.push(candidate);
+    }
+  }
+  return valid;
+}
+
+export function buildIceServers(config?: {
+  stunUrl?: string;
+  turnUrl?: string;
+  turnUsername?: string;
+  turnCredential?: string;
+}) {
+  const stunInput = config ? config.stunUrl : env.STUN_SERVER_URL;
+  const turnInput = config ? config.turnUrl : env.TURN_SERVER_URL;
+  const turnUsername = (config ? config.turnUsername : env.TURN_USERNAME)?.trim();
+  const turnCredential = (config ? config.turnCredential : env.TURN_CREDENTIAL)?.trim();
+
+  const stunUrls = Array.from(
+    new Set([
+      ...normalizeIceUrls(stunInput, 'stun'),
+      'stun:free.expressturn.com:3478',
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+    ])
+  );
+
   const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
-    {
-      urls: [
-        env.STUN_SERVER_URL,
-        'stun:stun.l.google.com:19302',
-        'stun:stun1.l.google.com:19302',
-      ],
-    },
+    { urls: stunUrls },
   ];
-  if (env.TURN_SERVER_URL && env.TURN_USERNAME && env.TURN_CREDENTIAL) {
+
+  const turnUrls = normalizeIceUrls(turnInput, 'turn').filter((u) => /^turns?:/i.test(u));
+  if (turnUrls.length > 0 && turnUsername && turnCredential) {
     iceServers.push({
-      urls: env.TURN_SERVER_URL,
-      username: env.TURN_USERNAME,
-      credential: env.TURN_CREDENTIAL,
+      urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
+      username: turnUsername,
+      credential: turnCredential,
     });
   }
   return iceServers;
@@ -119,12 +159,15 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
   const activeRooms = new Map<string, Map<string, RoomParticipantState>>();
 
   app.get('/health', (_req, res) => {
+    const iceServers = buildIceServers();
     res.status(200).json({
       status: 'ok',
       service: 'crew-backend-realtime',
       firebaseConfigured: initFirebaseAdmin(),
       activeRooms: activeRooms.size,
       stunServer: env.STUN_SERVER_URL,
+      iceServerCount: iceServers.length,
+      turnConfigured: iceServers.length > 1,
       timestamp: new Date().toISOString(),
     });
   });
@@ -213,7 +256,17 @@ export function createRealtimeServer(persistence: RealtimePersistence = new Fire
           activeRooms.set(roomId, new Map());
         }
         const roomMap = activeRooms.get(roomId)!;
-        const existingParticipants = Array.from(roomMap.values());
+
+        // Prune any disconnected ghost sockets from this room before returning participants
+        for (const existingSocketId of Array.from(roomMap.keys())) {
+          if (existingSocketId !== socket.id && !io.sockets.sockets.has(existingSocketId)) {
+            roomMap.delete(existingSocketId);
+          }
+        }
+
+        const existingParticipants = Array.from(roomMap.values()).filter(
+          (participant) => participant.socketId !== socket.id
+        );
 
         const selfState: RoomParticipantState = {
           socketId: socket.id,
